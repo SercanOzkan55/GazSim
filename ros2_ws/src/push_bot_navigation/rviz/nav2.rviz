@@ -65,9 +65,9 @@ Visualization Manager:
         Value: /scan
     - Class: rviz_default_plugins/Image
       Enabled: true
-      Name: CameraImage
+      Name: CubeDetectorDebug
       Topic:
-        Value: /camera/image_raw
+        Value: /perception/debug_image
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48

@@ -23,6 +23,8 @@ setup(
     entry_points={
         'console_scripts': [
             'wasd_teleop = push_bot_mission.wasd_teleop:main',
+            'auto_mapper = push_bot_mission.auto_mapper:main',
+            'mission_node = push_bot_mission.mission_node:main',
         ],
     },
 )

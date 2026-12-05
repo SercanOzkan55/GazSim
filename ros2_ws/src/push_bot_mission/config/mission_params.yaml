@@ -1,0 +1,32 @@
+mission_node:
+  ros__parameters:
+    use_sim_time: true
+    # Delivery order (minimizes cross-arena travel and avoids disturbing delivered cubes)
+    cube_order: ["blue", "green", "red"]
+
+    # Control rates and safety limits (strictly inside 0.8 m/s & 1.5 rad/s)
+    control_rate_hz: 20.0
+    align_kp: 1.10
+    align_ki: 0.05
+    align_kd: 0.12
+    align_max_w: 0.55
+    align_tolerance_norm: 0.08
+    align_timeout_s: 15.0
+
+    engage_speed: 0.16
+    engage_extra_push_m: 0.14
+
+    push_speed_straight: 0.22
+    push_speed_turn: 0.11
+    push_heading_kp: 1.25
+    push_heading_ki: 0.04
+    push_heading_kd: 0.15
+    push_max_w: 0.45
+    waypoint_tolerance_m: 0.12
+    final_target_tolerance_m: 0.07
+
+    backout_speed: -0.20
+    backout_distance_m: 0.45
+    wall_safety_dist_m: 0.28
+    max_retries_per_cube: 2
+    max_mission_time_s: 480.0

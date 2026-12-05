@@ -106,11 +106,14 @@ ros2 run push_bot_mission wasd_teleop
    ```bash
    ros2 launch push_bot_navigation slam.launch.py
    ```
-3. In a third container terminal, drive through the whole arena (both inner wall gates) with WASD / Arrow keys:
+3. In a third container terminal, run the hands-free automatic mapping loop (or use `wasd_teleop`):
    ```bash
-   ros2 run push_bot_mission wasd_teleop
+   # Recommended: hands-free cube-safe mapping loop with loop closure
+   ros2 run push_bot_mission auto_mapper
+   # Alternative: manual WASD teleop
+   # ros2 run push_bot_mission wasd_teleop
    ```
-4. Once all walls and passages are sharp and complete in RViz2, save and coordinate-align the map:
+4. Once `auto_mapper` reports `SLAM mapping sweep COMPLETE!` and all walls are sharp in RViz2, save and coordinate-align the map:
    ```bash
    /workspace/scripts/save_map.sh
    ```
@@ -137,7 +140,24 @@ ros2 run push_bot_mission wasd_teleop
 
 ---
 
-## 7. Team Git Workflow
+## 7. Phase 5 & Phase 6 — Full Autonomous Cube-Pushing Mission (Timed Run)
+
+With **Gazebo** (`sim.launch.py use_rviz:=false`) and **Nav2 + AMCL** (`navigation.launch.py`) running and localized at `(-2.4, -1.4, yaw=0)`:
+
+1. Start the autonomous vision + mission stack (zero manual intervention after start):
+   ```bash
+   ros2 launch push_bot_mission mission.launch.py
+   ```
+2. Monitor live FSM state and OpenCV cube detections (optional terminal):
+   ```bash
+   ros2 topic echo /mission/state
+   ros2 topic echo /perception/cube_detections
+   ```
+3. RViz2 displays the static map, global/local costmaps, Nav2 global path, robot footprint, LiDAR scan, and live annotated OpenCV detection feed (`/perception/debug_image`).
+
+---
+
+## 8. Team Git Workflow
 
 - `main`: Stable, buildable baseline.
 - `feature/*`: New subsystems (`feature/arena-world`, `feature/robot-urdf`, `feature/slam-nav2`, `feature/vision-fsm`).
