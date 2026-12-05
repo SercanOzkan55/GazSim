@@ -90,13 +90,54 @@ ros2 run tf2_ros tf2_echo base_footprint lidar_link
 ros2 topic list
 ros2 topic hz /scan /odom /camera/image_raw
 
-# Drive manually to test differential drive and cube pushing
-ros2 run teleop_twist_keyboard teleop_twist_keyboard
+# Drive manually with WASD / Arrow keys (Turkish-keyboard friendly)
+ros2 run push_bot_mission wasd_teleop
 ```
 
 ---
 
-## 5. Team Git Workflow
+## 5. Phase 3 — SLAM Toolbox Mapping
+
+1. Launch Gazebo simulation (without default RViz, since SLAM opens its own map RViz):
+   ```bash
+   ros2 launch push_bot_gazebo sim.launch.py use_rviz:=false
+   ```
+2. In a second container terminal, start SLAM Toolbox + RViz2:
+   ```bash
+   ros2 launch push_bot_navigation slam.launch.py
+   ```
+3. In a third container terminal, drive through the whole arena (both inner wall gates) with WASD / Arrow keys:
+   ```bash
+   ros2 run push_bot_mission wasd_teleop
+   ```
+4. Once all walls and passages are sharp and complete in RViz2, save and coordinate-align the map:
+   ```bash
+   /workspace/scripts/save_map.sh
+   ```
+   *(Saves `arena_map.yaml` + `arena_map.pgm` inside `push_bot_navigation/maps/` with origin aligned to the official competition arena coordinate system.)*
+
+---
+
+## 6. Phase 4 — Nav2 & AMCL Autonomous Navigation
+
+1. Rebuild once after saving the map so the installed `maps/` folder contains `arena_map.yaml`:
+   ```bash
+   colcon build --symlink-install --packages-select push_bot_navigation
+   source install/setup.bash
+   ```
+2. Launch Gazebo simulation:
+   ```bash
+   ros2 launch push_bot_gazebo sim.launch.py use_rviz:=false
+   ```
+3. Launch Nav2 + AMCL + RViz2 (AMCL auto-initializes at `(-2.4, -1.4, yaw=0)`):
+   ```bash
+   ros2 launch push_bot_navigation navigation.launch.py
+   ```
+4. Test autonomous navigation using **2D Goal Pose** in RViz2 (send a goal across both gates to the right side of the arena!).
+
+---
+
+## 7. Team Git Workflow
 
 - `main`: Stable, buildable baseline.
 - `feature/*`: New subsystems (`feature/arena-world`, `feature/robot-urdf`, `feature/slam-nav2`, `feature/vision-fsm`).
