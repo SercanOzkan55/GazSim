@@ -1,0 +1,22 @@
+services:
+  gazsim:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: gazsim-jazzy-harmonic:latest
+    container_name: gazsim_dev
+    network_mode: host
+    ipc: host
+    stdin_open: true
+    tty: true
+    environment:
+      - DISPLAY=${DISPLAY:-:0}
+      - QT_X11_NO_MITSHM=1
+      - ROS_DOMAIN_ID=42
+      - GZ_SIM_RESOURCE_PATH=/workspace/ros2_ws/src/push_bot_gazebo/models:/workspace/ros2_ws/src/push_bot_gazebo/worlds
+    volumes:
+      - .:/workspace:rw
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    devices:
+      - /dev/dri:/dev/dri
+    working_dir: /workspace/ros2_ws

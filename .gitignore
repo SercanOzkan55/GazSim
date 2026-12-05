@@ -1,0 +1,35 @@
+# ROS 2 colcon generated workspace folders (Week 3 Git rules)
+ros2_ws/build/
+ros2_ws/install/
+ros2_ws/log/
+build/
+install/
+log/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# ROS bags, temporary logs, and generated TF diagrams
+*.bag
+*.db3
+*.mcap
+frames_*.pdf
+frames_*.gv
+
+# Editor / OS / local machine settings
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Secrets & credentials
+.env
+*.pem
+*.key
+*token*
+*secret*
