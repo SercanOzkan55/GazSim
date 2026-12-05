@@ -19,6 +19,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 
 from push_bot_mission.pid_controller import DiscretePID, scale_diff_drive_cmd, wrap_angle
 
@@ -50,8 +51,10 @@ MAPPING_LOOP_ARENA = [
 
 class AutoMapperNode(Node):
     def __init__(self):
-        super().__init__('auto_mapper')
-        self.declare_parameter('use_sim_time', True)
+        super().__init__(
+            'auto_mapper',
+            parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)],
+        )
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
 
