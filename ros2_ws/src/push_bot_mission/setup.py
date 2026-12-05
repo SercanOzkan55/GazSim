@@ -21,6 +21,8 @@ setup(
     description='Autonomous cube-pushing mission state machine, Nav2 action client, and low-speed PID pushing controller.',
     license='MIT',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'wasd_teleop = push_bot_mission.wasd_teleop:main',
+        ],
     },
 )
