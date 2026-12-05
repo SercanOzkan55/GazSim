@@ -21,6 +21,8 @@ setup(
     description='OpenCV-based RGB cube color and bearing/distance perception node.',
     license='MIT',
     entry_points={
-        'console_scripts': [],
+        'console_scripts': [
+            'cube_detector = push_bot_perception.cube_detector:main',
+        ],
     },
 )

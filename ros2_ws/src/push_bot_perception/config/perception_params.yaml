@@ -1,0 +1,18 @@
+cube_detector:
+  ros__parameters:
+    use_sim_time: true
+    image_topic: "/camera/image_raw"
+    detections_topic: "/perception/cube_detections"
+    debug_image_topic: "/perception/debug_image"
+    publish_debug_image: true
+
+    # Contour filters (ignore tiny noise and pastel floor decals)
+    min_contour_area: 250.0
+    min_saturation: 130
+    min_value: 70
+    min_aspect_ratio: 0.40
+    max_aspect_ratio: 2.40
+
+    # Pinhole distance estimate: fx = 640 / (2 * tan(1.25 / 2)) ~= 443.4 px, cube = 0.18 m
+    focal_length_px: 443.4
+    cube_size_m: 0.18
