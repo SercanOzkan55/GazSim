@@ -68,7 +68,35 @@ source install/setup.bash
 
 ---
 
-## 4. Team Git Workflow
+## 4. Phase 1 & Phase 2 Commands (Robot, Arena, TF & Teleop)
+
+### Inspect Robot Model Alone in RViz2
+```bash
+ros2 launch push_bot_description display.launch.py
+```
+
+### Launch Fixed Competition Arena + Robot in Gazebo Harmonic (+ RViz2)
+```bash
+ros2 launch push_bot_gazebo sim.launch.py
+```
+
+### Verify TF Tree, Sensors, and Manual Driving (Separate Terminal)
+```bash
+# Inspect TF tree and transforms
+ros2 run tf2_tools view_frames
+ros2 run tf2_ros tf2_echo base_footprint lidar_link
+
+# Verify sensor streams
+ros2 topic list
+ros2 topic hz /scan /odom /camera/image_raw
+
+# Drive manually to test differential drive and cube pushing
+ros2 run teleop_twist_keyboard teleop_twist_keyboard
+```
+
+---
+
+## 5. Team Git Workflow
 
 - `main`: Stable, buildable baseline.
 - `feature/*`: New subsystems (`feature/arena-world`, `feature/robot-urdf`, `feature/slam-nav2`, `feature/vision-fsm`).
