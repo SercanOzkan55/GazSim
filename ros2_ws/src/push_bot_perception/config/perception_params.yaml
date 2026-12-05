@@ -6,13 +6,13 @@ cube_detector:
     debug_image_topic: "/perception/debug_image"
     publish_debug_image: true
 
-    # Contour filters (ignore tiny noise and pastel floor decals)
-    min_contour_area: 250.0
+    # Contour filters tuned for 320x240 RGB stream (ignores noise and pastel floor decals)
+    min_contour_area: 80.0
     min_saturation: 130
     min_value: 70
     min_aspect_ratio: 0.40
     max_aspect_ratio: 2.40
 
-    # Pinhole distance estimate: fx = 640 / (2 * tan(1.25 / 2)) ~= 443.4 px, cube = 0.18 m
-    focal_length_px: 443.4
+    # Pinhole distance estimate: fx = 320 / (2 * tan(1.25 / 2)) ~= 221.7 px, cube = 0.18 m
+    focal_length_px: 221.7
     cube_size_m: 0.18

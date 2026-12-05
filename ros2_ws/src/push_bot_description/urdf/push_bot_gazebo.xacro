@@ -45,7 +45,7 @@
       <min_linear_acceleration>-1.0</min_linear_acceleration>
       <max_angular_acceleration>2.0</max_angular_acceleration>
       <min_angular_acceleration>-2.0</min_angular_acceleration>
-      <odom_publish_frequency>50</odom_publish_frequency>
+      <odom_publish_frequency>30</odom_publish_frequency>
       <topic>/cmd_vel</topic>
       <odom_topic>/odom</odom_topic>
       <tf_topic>/tf</tf_topic>
@@ -97,14 +97,14 @@
     <sensor name="front_rgb_camera" type="camera">
       <always_on>true</always_on>
       <visualize>false</visualize>
-      <update_rate>15</update_rate>
+      <update_rate>10</update_rate>
       <topic>/camera/image_raw</topic>
       <gz_frame_id>camera_optical_link</gz_frame_id>
       <camera>
         <horizontal_fov>1.25</horizontal_fov>
         <image>
-          <width>640</width>
-          <height>480</height>
+          <width>320</width>
+          <height>240</height>
           <format>R8G8B8</format>
         </image>
         <clip>
