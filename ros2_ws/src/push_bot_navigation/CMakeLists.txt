@@ -4,7 +4,7 @@ project(push_bot_navigation)
 find_package(ament_cmake REQUIRED)
 
 install(
-  DIRECTORY config maps launch
+  DIRECTORY config maps launch rviz
   DESTINATION share/${PROJECT_NAME}
 )
 
