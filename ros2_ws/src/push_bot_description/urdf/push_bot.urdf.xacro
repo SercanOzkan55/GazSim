@@ -3,7 +3,8 @@
   CSE412/BYM412 Autonomous Object-Pushing Challenge — Standard Robot (push_bot)
   Specification compliance:
     - Differential drive: 2 powered wheels + 1 passive caster wheel
-    - Chassis: 0.40 m (L) x 0.30 m (W) x 0.20 m (H)
+    - Chassis: 0.40 m (L) x 0.30 m (W) x 0.20 m (H) envelope, built as a narrow lower body
+      between the wheels + a full-width upper deck over them (wheels sit in open arches)
     - Wheel diameter: 0.10 m (r = 0.05 m), wheel-center separation: b = 0.30 m
     - 2D LiDAR scan plane: exactly 0.25 m above ground (0.05 base_link + 0.20 joint z)
     - Forward-facing RGB camera + IMU + odometry
@@ -32,6 +33,16 @@
   <!-- Chassis center relative to base_link: (0.03 + 0.20/2) - 0.05 = 0.08 m -->
   <xacro:property name="chassis_z_rel" value="${ground_clearance + chassis_height/2.0 - wheel_radius}"/>
 
+  <!-- Two-tier chassis: lower body (z 0.03-0.12 m) leaves a 1.5 cm gap to each wheel,
+       upper deck (z 0.12-0.23 m) spans the full 0.30 m width, 2 cm above the wheel tops -->
+  <xacro:property name="deck_height" value="0.11"/>
+  <xacro:property name="body_height" value="${chassis_height - deck_height}"/>
+  <xacro:property name="body_width" value="${wheel_separation - wheel_width - 0.03}"/>
+  <xacro:property name="body_z_rel" value="${ground_clearance + body_height/2.0 - wheel_radius}"/>
+  <xacro:property name="deck_z_rel" value="${ground_clearance + body_height + deck_height/2.0 - wheel_radius}"/>
+  <!-- Deck top in lidar_link frame (lidar base sits on it) -->
+  <xacro:property name="deck_top_lidar" value="${ground_clearance + chassis_height - 0.25}"/>
+
   <!-- 2D LiDAR scan plane at 0.25 m above ground -> 0.25 - 0.05 = 0.20 m above base_link -->
   <xacro:property name="lidar_z_rel" value="${0.25 - wheel_radius}"/>
 
@@ -47,20 +58,23 @@
   <material name="chassis_red">
     <color rgba="0.78 0.14 0.16 1.0"/>
   </material>
+  <material name="body_dark">
+    <color rgba="0.20 0.21 0.24 1.0"/>
+  </material>
   <material name="wheel_dark">
     <color rgba="0.15 0.16 0.18 1.0"/>
   </material>
-  <material name="caster_silver">
+  <material name="metal_silver">
     <color rgba="0.65 0.67 0.70 1.0"/>
   </material>
   <material name="lidar_orange">
     <color rgba="0.90 0.50 0.08 1.0"/>
   </material>
-  <material name="camera_blue">
-    <color rgba="0.15 0.35 0.75 1.0"/>
+  <material name="sensor_black">
+    <color rgba="0.06 0.06 0.07 1.0"/>
   </material>
   <material name="pusher_metal">
-    <color rgba="0.28 0.30 0.34 1.0"/>
+    <color rgba="0.50 0.53 0.57 1.0"/>
   </material>
 
   <!-- Include macros and Gazebo Harmonic plugins -->
@@ -77,19 +91,10 @@
   </joint>
 
   <link name="base_link">
-    <visual>
-      <origin xyz="${chassis_x_offset} 0.0 ${chassis_z_rel}" rpy="0 0 0"/>
-      <geometry>
-        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
-      </geometry>
-      <material name="chassis_red"/>
-    </visual>
-    <collision>
-      <origin xyz="${chassis_x_offset} 0.0 ${chassis_z_rel}" rpy="0 0 0"/>
-      <geometry>
-        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
-      </geometry>
-    </collision>
+    <xacro:box_part name="chassis_body" xyz="${chassis_x_offset} 0.0 ${body_z_rel}"
+      size="${chassis_length} ${body_width} ${body_height}" material="body_dark"/>
+    <xacro:box_part name="chassis_deck" xyz="${chassis_x_offset} 0.0 ${deck_z_rel}"
+      size="${chassis_length} ${chassis_width} ${deck_height}" material="chassis_red"/>
     <inertial>
       <!-- Lower CoM slightly for extra tipping stability -->
       <origin xyz="${chassis_x_offset} 0.0 ${chassis_z_rel - 0.02}" rpy="0 0 0"/>
@@ -120,7 +125,7 @@
       <geometry>
         <sphere radius="${caster_radius}"/>
       </geometry>
-      <material name="caster_silver"/>
+      <material name="metal_silver"/>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -145,49 +150,16 @@
   <!-- No movable joints: rigid U-shaped pocket keeps 0.18 m cube centered on turns -->
   <link name="pusher_link">
     <!-- Back pushing plate (front face at x_rel = 0.02 -> x_base = +0.16 m) -->
-    <visual name="pusher_back_vis">
-      <origin xyz="0.01 0.0 0.02" rpy="0 0 0"/>
-      <geometry>
-        <box size="0.02 ${pusher_inner_width + 2.0*pusher_wing_thickness} ${pusher_height}"/>
-      </geometry>
-      <material name="pusher_metal"/>
-    </visual>
-    <collision name="pusher_back_col">
-      <origin xyz="0.01 0.0 0.02" rpy="0 0 0"/>
-      <geometry>
-        <box size="0.02 ${pusher_inner_width + 2.0*pusher_wing_thickness} ${pusher_height}"/>
-      </geometry>
-    </collision>
+    <xacro:box_part name="pusher_back" xyz="0.01 0.0 0.02"
+      size="0.02 ${pusher_inner_width + 2.0*pusher_wing_thickness} ${pusher_height}" material="pusher_metal"/>
 
-    <!-- Left passive guide wing -->
-    <visual name="pusher_left_wing_vis">
-      <origin xyz="${0.02 + pusher_wing_length/2.0} ${(pusher_inner_width + pusher_wing_thickness)/2.0} 0.02" rpy="0 0 0"/>
-      <geometry>
-        <box size="${pusher_wing_length} ${pusher_wing_thickness} ${pusher_height}"/>
-      </geometry>
-      <material name="pusher_metal"/>
-    </visual>
-    <collision name="pusher_left_wing_col">
-      <origin xyz="${0.02 + pusher_wing_length/2.0} ${(pusher_inner_width + pusher_wing_thickness)/2.0} 0.02" rpy="0 0 0"/>
-      <geometry>
-        <box size="${pusher_wing_length} ${pusher_wing_thickness} ${pusher_height}"/>
-      </geometry>
-    </collision>
-
-    <!-- Right passive guide wing -->
-    <visual name="pusher_right_wing_vis">
-      <origin xyz="${0.02 + pusher_wing_length/2.0} ${-(pusher_inner_width + pusher_wing_thickness)/2.0} 0.02" rpy="0 0 0"/>
-      <geometry>
-        <box size="${pusher_wing_length} ${pusher_wing_thickness} ${pusher_height}"/>
-      </geometry>
-      <material name="pusher_metal"/>
-    </visual>
-    <collision name="pusher_right_wing_col">
-      <origin xyz="${0.02 + pusher_wing_length/2.0} ${-(pusher_inner_width + pusher_wing_thickness)/2.0} 0.02" rpy="0 0 0"/>
-      <geometry>
-        <box size="${pusher_wing_length} ${pusher_wing_thickness} ${pusher_height}"/>
-      </geometry>
-    </collision>
+    <!-- Left / right passive guide wings -->
+    <xacro:box_part name="pusher_left_wing"
+      xyz="${0.02 + pusher_wing_length/2.0} ${(pusher_inner_width + pusher_wing_thickness)/2.0} 0.02"
+      size="${pusher_wing_length} ${pusher_wing_thickness} ${pusher_height}" material="pusher_metal"/>
+    <xacro:box_part name="pusher_right_wing"
+      xyz="${0.02 + pusher_wing_length/2.0} ${-(pusher_inner_width + pusher_wing_thickness)/2.0} 0.02"
+      size="${pusher_wing_length} ${pusher_wing_thickness} ${pusher_height}" material="pusher_metal"/>
 
     <inertial>
       <origin xyz="0.04 0.0 0.02" rpy="0 0 0"/>
@@ -203,18 +175,26 @@
   </joint>
 
   <!-- ==================== 2D LIDAR (0.25 m ABOVE GROUND) ==================== -->
+  <!-- Black base on the deck + orange scanning head; scan plane (link origin) is inside the head -->
   <link name="lidar_link">
     <visual>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0 0 ${deck_top_lidar + 0.006}" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.04" length="0.04"/>
+        <cylinder radius="0.035" length="0.012"/>
+      </geometry>
+      <material name="sensor_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0 0 0.006" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.03" length="0.03"/>
       </geometry>
       <material name="lidar_orange"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="0 0 0.001" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.04" length="0.04"/>
+        <cylinder radius="0.035" length="0.042"/>
       </geometry>
     </collision>
     <inertial>
@@ -232,13 +212,21 @@
   </joint>
 
   <!-- ==================== FORWARD RGB CAMERA ==================== -->
+  <!-- Black camera body + silver lens (lens lies inside the 0.05 m near clip, so it never shows in the image) -->
   <link name="camera_link">
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <box size="0.03 0.08 0.03"/>
       </geometry>
-      <material name="camera_blue"/>
+      <material name="sensor_black"/>
+    </visual>
+    <visual>
+      <origin xyz="0.019 0 0" rpy="0 ${pi/2} 0"/>
+      <geometry>
+        <cylinder radius="0.011" length="0.008"/>
+      </geometry>
+      <material name="metal_silver"/>
     </visual>
     <collision>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -276,7 +264,7 @@
       <geometry>
         <box size="0.03 0.03 0.01"/>
       </geometry>
-      <material name="caster_silver"/>
+      <material name="metal_silver"/>
     </visual>
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0"/>

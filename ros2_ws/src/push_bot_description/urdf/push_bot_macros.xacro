@@ -23,6 +23,23 @@
       izz="${(2.0 / 5.0) * m * r * r}"/>
   </xacro:macro>
 
+  <!-- Box part with identical visual and collision geometry -->
+  <xacro:macro name="box_part" params="name xyz size material">
+    <visual name="${name}_vis">
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${size}"/>
+      </geometry>
+      <material name="${material}"/>
+    </visual>
+    <collision name="${name}_col">
+      <origin xyz="${xyz}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${size}"/>
+      </geometry>
+    </collision>
+  </xacro:macro>
+
   <!-- Reusable Differential-Drive Wheel Macro (Week 4 Xacro Pattern) -->
   <xacro:macro name="drive_wheel" params="name y_offset wheel_radius wheel_width wheel_mass">
     <link name="${name}_link">
@@ -32,6 +49,14 @@
           <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
         </geometry>
         <material name="wheel_dark"/>
+      </visual>
+      <!-- Silver hub, slightly wider than the tire so it shows on both faces -->
+      <visual>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry>
+          <cylinder radius="${wheel_radius * 0.45}" length="${wheel_width + 0.006}"/>
+        </geometry>
+        <material name="metal_silver"/>
       </visual>
       <collision>
         <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
