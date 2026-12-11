@@ -44,8 +44,8 @@ Exact versions installed in the `gazsim-jazzy-harmonic` container used for all t
 
 | Member | Role | Packages |
 |---|---|---|
-| _Name Surname 1_ | Robot, Gazebo, SLAM and Nav2: URDF/Xacro, physics model, sensors, arena world, SLAM mapping, AMCL localization, Nav2 parameters and goal navigation | `push_bot_description`, `push_bot_gazebo`, `push_bot_navigation`, `auto_mapper` |
-| _Name Surname 2_ | Vision and mission: camera-based color/position detection, mission state machine and cube-pushing control | `push_bot_perception`, `push_bot_mission` |
+| Sercan Özkan (220611005) | Robot, Gazebo, SLAM and Nav2: URDF/Xacro, physics model, sensors, arena world, SLAM mapping, AMCL localization, Nav2 parameters and goal navigation | `push_bot_description`, `push_bot_gazebo`, `push_bot_navigation`, `auto_mapper` |
+| Berat Kahraman (220610038) | Vision and mission: camera-based color/position detection, mission state machine and cube-pushing control | `push_bot_perception`, `push_bot_mission` |
 
 The project brief's three suggested roles are split between two members (robot/Gazebo and SLAM/Nav2 together; vision/mission); every member understands the whole system and presents their own contribution.
 
