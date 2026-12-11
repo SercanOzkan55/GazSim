@@ -33,3 +33,6 @@ frames_*.gv
 *.key
 *token*
 *secret*
+
+# SLAM map backups written by scripts/save_map.sh before origin alignment
+ros2_ws/src/push_bot_navigation/maps/*_raw.yaml

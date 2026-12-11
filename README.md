@@ -14,11 +14,13 @@ This project strictly uses **one** course-supported software stack (no mixed com
 |---|---|
 | Operating System | **Ubuntu 24.04 LTS (Noble Numbat)** |
 | ROS 2 Distribution | **ROS 2 Jazzy Jalisco** (`osrf/ros:jazzy-desktop`) |
-| Simulator | **Gazebo Harmonic** (`ros-jazzy-ros-gz`, 8.x) |
+| Simulator | **Gazebo Harmonic** (`ros-jazzy-ros-gz`) |
 | SLAM | **SLAM Toolbox** (`ros-jazzy-slam-toolbox`) |
 | Navigation | **Nav2** (`ros-jazzy-navigation2`, `ros-jazzy-nav2-bringup`) |
 | Vision | **OpenCV** (`python3-opencv`, `ros-jazzy-cv-bridge`) |
 | Containerization (Optional / Reproducible) | **Docker** + **Docker Compose** |
+
+Exact installed package versions are printed by `scripts/print_versions.sh` (run it inside the container; it outputs a ready-to-paste Markdown table).
 
 ---
 
@@ -109,11 +111,12 @@ ros2 run push_bot_mission wasd_teleop
 3. In a third container terminal, run the hands-free automatic mapping loop (or use `wasd_teleop`):
    ```bash
    # Recommended: hands-free cube-safe mapping loop with loop closure
+   # (2 laps by default, slow 0.35 rad/s turns, short pauses at every waypoint)
    ros2 run push_bot_mission auto_mapper
    # Alternative: manual WASD teleop
    # ros2 run push_bot_mission wasd_teleop
    ```
-4. Once `auto_mapper` reports `SLAM mapping sweep COMPLETE!` and all walls are sharp in RViz2, save and coordinate-align the map:
+4. Once `auto_mapper` reports `SLAM mapping sweep COMPLETE!` and all walls are sharp in RViz2 (no doubled or tilted walls, especially in the right-hand target area), save and coordinate-align the map:
    ```bash
    /workspace/scripts/save_map.sh
    ```
@@ -155,11 +158,17 @@ With **Gazebo** (`sim.launch.py use_rviz:=false`) and **Nav2 + AMCL** (`navigati
    ```
 3. RViz2 displays the static map, global/local costmaps, Nav2 global path, robot footprint, LiDAR scan, and live annotated OpenCV detection feed (`/perception/debug_image`).
 
+Mission behavior (see `push_bot_mission/mission_node.py`):
+- **Straight final push:** every push path (Nav2 A* or fallback) ends with a straight 0.45 m +X run-in along the target's y line, so the cube enters the zone square-on.
+- **Camera-verified delivery:** after backing out, `VERIFY_DELIVERY` counts the cube only if the camera sees it fully inside the matching 0.60 m zone (`|dx|, |dy| <= 0.21 m`). A cube seen outside the zone is re-pushed; a cube not seen is not counted.
+- **LiDAR corridor guard:** pushing stops when a wall is within the cube front (0.34 m ahead of the LiDAR) + 0.08 m, counting only hits inside the robot-width corridor.
+- **Recovery:** the cube is re-located with the camera and approached where it is now, with a side via-point when Nav2 (which cannot see cubes) would otherwise drive through it. Cubes pinned against a wall are skipped.
+- Cube distance comes from `camera_info` + TF: the bottom of the cube's box is back-projected onto the floor.
+
 ---
 
 ## 8. Team Git Workflow
 
 - `main`: Stable, buildable baseline.
-- `feature/*`: New subsystems (`feature/arena-world`, `feature/robot-urdf`, `feature/slam-nav2`, `feature/vision-fsm`).
-- `bugfix/*`: Targeted fixes discovered during testing.
+- Feature branches used in this project, each merged into `main`: `feature/arena-and-robot` (Phases 1–2), `feature/slam-and-nav2` (Phases 3–4), `feature/vision-and-mission` (Phases 5–6).
 - Always run `git status` before committing, keep `build/`, `install/`, `log/` out of Git via `.gitignore`, and test locally before merging to `main`.

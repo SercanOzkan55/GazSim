@@ -11,7 +11,7 @@
 > 6. Week 7 — Control Theory (Feedback, Open/Closed-Loop & PID Control)
 > 7. Week 8 — Kinematics and Motion Planning for Mobile Robots
 > 8. Week 9 — SLAM, Localization and Navigation (Mapping • Search & Planning • Nav2 • ROS 2 / Gazebo)
-> *(Not: Dönem yol haritasında bulunan Week 10 Vision/OpenCV, Week 11 Docker derinleştirme, Week 12 Multi-Robot ve resmi Project Brief eklendikçe bu belge güncellenecektir.)*
+> *(Not: Resmi Project Brief'in arena, robot şartnamesi, kurallar ve puanlama tablosu §12'de yer alır; çelişki olursa §12 geçerlidir.)*
 
 ---
 
@@ -19,18 +19,24 @@
 
 ### 1.1 Proje Kimliği: "The Robotics Challenge"
 * **GitHub Deposu:** https://github.com/SercanOzkan55/GazSim
-* **Format:** 2–3 kişilik ekip, **simülasyon tabanlı (Gazebo + RViz)** otonom robotik yarışması.
+* **Format:** Tam olarak 3 kişilik ekip, **simülasyon tabanlı (Gazebo + RViz)** otonom robotik yarışması. Her üye tüm sistemi anlamalı ve kendi katkısını sunumda anlatabilmelidir.
 * **Temel Hedef:** Tanımlı bir yarışma parkurunda **sürekli insan müdahalesi olmadan** (tam otonom) verilen görevi güvenilir ve tekrarlanabilir biçimde tamamlamak.
 * **Örnek / Alıştırma Görev İpucu (Week 6, Slayt 6 & 73):**
   * *"Move objects • Navigate a defined field • Detect obstacles • Complete the task within a time limit • Operate safely • Remain easy to repair."*
   * *"Design exercise mission: locate a colored cube, drive to it, push it into a target zone, and avoid obstacles."*
-  *(Kesin arena, görev kısıtları, puanlama mantığı ve teknik kurallar resmi **Project Brief** ile netleşecektir; mimari bu görev profiline esnek ve modüler olacak şekilde kurulmalıdır.)*
+  *(Kesin arena, görev kısıtları ve teknik kurallar için bkz. §12 — Resmi Project Brief.)*
 
-### 1.2 Proje Notunu Oluşturan 4 Bileşen (Toplam Ders Notunun %30'u)
-1. **Final Demo:** Sistem görevi eksiksiz tamamlıyor mu?
-2. **Competition:** Yarışma kuralları ve belirsizlikler altında ne kadar **dayanıklı (robust)** çalışıyor?
-3. **Presentation:** Ekip mimariyi, tasarım kararlarını, ödünleşimleri (trade-offs) ve sonuçları net biçimde savunabiliyor mu?
-4. **Report:** Tasarım kanıtlarla (loglar, grafikler, deneyler, test sonuçları), analizlerle ve çıkarılan derslerle belgelenmiş mi?
+### 1.2 Proje Notu (100 Puan, Ders Notunun %30'u)
+| Teslim | Puan | Değerlendirme Kriteri |
+|---|---|---|
+| ROS 2 paketi | 40 | Robot/world (10), SLAM (10), Nav2 (8), algılama (3), otonom görev (9; küp başına 3). Entegrasyon ve tekrarlanabilirlik bu bileşenlerin içinde değerlendirilir. |
+| Teknik rapor (PDF) | 25 | Teknik doğruluk, kapsam, simülasyon kanıtları, kaynaklar ve tekrarlanabilirlik. |
+| Sunum | 20 | Mimari/sonuçların anlatımı, teknik gerekçeler, soru-cevap ve bireysel katkılar. |
+| Video | 15 | Zorunlu tanıtımlar, simülasyon/terminal kanıtı ve görevin net gösterimi. |
+| **Toplam** | **100** | |
+
+* Otonom görev puanı (9) resmi koşuda doğru hedefe tamamen giren her küp için 3 puandır; zamanlayıcı başladıktan sonra elle müdahale bu bileşeni sıfırlar.
+* Yarışma sıralaması proje notundan ayrıdır: teslim edilen küp sayısı, eşitlikte son başarılı teslimin süresi.
 
 ### 1.3 Proje Yolculuğu ve Altın Kurallar
 ```text

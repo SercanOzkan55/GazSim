@@ -14,7 +14,8 @@ mission_node:
     align_timeout_s: 15.0
 
     engage_speed: 0.16
-    engage_extra_push_m: 0.14
+    # ENGAGE stops this far before the cube touches the pusher; contact happens at push speed
+    engage_standoff_m: 0.14
 
     push_speed_straight: 0.22
     push_speed_turn: 0.11
@@ -24,9 +25,28 @@ mission_node:
     push_max_w: 0.45
     waypoint_tolerance_m: 0.12
     final_target_tolerance_m: 0.07
+    # Every push path ends with a straight +X run-in, tracked along the y = target line
+    final_run_in_m: 0.45
+    final_lookahead_m: 0.30
 
     backout_speed: -0.20
     backout_distance_m: 0.45
-    wall_safety_dist_m: 0.28
+
+    # LiDAR corridor guard (distances from the LiDAR at base_link x = 0):
+    # stop when a wall is within cube_front (0.16 pusher + 0.18 cube) + margin ahead,
+    # or within robot_rear + margin behind; only hits within +/- guard_half_width count
+    cube_front_offset_m: 0.34
+    robot_rear_offset_m: 0.26
+    guard_half_width_m: 0.17
+    wall_margin_m: 0.08
+
+    # Delivery counts only if the camera sees the cube fully inside the target zone
+    verify_timeout_s: 3.0
+    verify_min_samples: 5
+    verify_zone_tolerance_m: 0.0
+
+    # Recovery re-locates the cube with the camera and approaches it from where it is now
+    recover_locate_s: 1.5
+    recover_standoff_m: 0.60
     max_retries_per_cube: 2
     max_mission_time_s: 480.0

@@ -13,6 +13,10 @@ cube_detector:
     min_aspect_ratio: 0.40
     max_aspect_ratio: 2.40
 
-    # Pinhole distance estimate: fx = 320 / (2 * tan(1.25 / 2)) ~= 221.7 px, cube = 0.18 m
+    # Distance comes from camera_info + TF (ground-plane back-projection of the box bottom).
+    # focal_length_px is only the fallback before camera_info arrives:
+    # fx = 320 / (2 * tan(1.25 / 2)) ~= 221.7 px, cube = 0.18 m
     focal_length_px: 221.7
     cube_size_m: 0.18
+    # Vertical opening height (px): drops flat target-zone border lines, keeps standing cubes
+    min_blob_height_px: 11

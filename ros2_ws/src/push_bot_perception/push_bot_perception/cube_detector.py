@@ -3,10 +3,16 @@
 Faz 5 — OpenCV RGB Cube Color & Position Detector (push_bot_perception).
 
 Subscribes:
-  /camera/image_raw (sensor_msgs/msg/Image)
+  /camera/image_raw   (sensor_msgs/msg/Image)
+  /camera/camera_info (sensor_msgs/msg/CameraInfo — fx, fy, cx, cy)
 Publishes:
   /perception/cube_detections (std_msgs/msg/String — JSON dict per color)
   /perception/debug_image     (sensor_msgs/msg/Image — annotated BGR image)
+
+Distance: the bottom of each cube's box is back-projected onto the floor using camera_info
+and the TF pose of the camera in base_footprint (see cube_geometry.py). The cube center in
+base_footprint is published as base_x / base_y. If intrinsics/TF are missing or the cube's
+bottom edge is cut off by the image border, it falls back to the box-height pinhole estimate.
 """
 
 import json
@@ -16,8 +22,12 @@ from cv_bridge import CvBridge
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from rclpy.time import Time
+from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
+import tf2_ros
+
+from push_bot_perception.cube_geometry import cube_center_from_bbox, quat_to_matrix
 
 
 class CubeDetectorNode(Node):
@@ -25,6 +35,8 @@ class CubeDetectorNode(Node):
         super().__init__('cube_detector')
 
         self.declare_parameter('image_topic', '/camera/image_raw')
+        self.declare_parameter('camera_info_topic', '/camera/camera_info')
+        self.declare_parameter('base_frame', 'base_footprint')
         self.declare_parameter('detections_topic', '/perception/cube_detections')
         self.declare_parameter('debug_image_topic', '/perception/debug_image')
         self.declare_parameter('publish_debug_image', True)
@@ -33,10 +45,16 @@ class CubeDetectorNode(Node):
         self.declare_parameter('min_value', 70)
         self.declare_parameter('min_aspect_ratio', 0.40)
         self.declare_parameter('max_aspect_ratio', 2.40)
-        self.declare_parameter('focal_length_px', 443.4)
+        # Fallback only; camera_info overrides it. fx = 320 / (2 * tan(1.25 / 2)) ~= 221.7 px
+        self.declare_parameter('focal_length_px', 221.7)
         self.declare_parameter('cube_size_m', 0.18)
+        # Vertical opening height: removes flat floor markings (target-zone borders are only a
+        # few px tall in the image) while keeping cubes, which stand >= 11 px tall up to ~3.5 m
+        self.declare_parameter('min_blob_height_px', 11)
 
         image_topic = self.get_parameter('image_topic').value
+        camera_info_topic = self.get_parameter('camera_info_topic').value
+        self.base_frame = self.get_parameter('base_frame').value
         detections_topic = self.get_parameter('detections_topic').value
         debug_topic = self.get_parameter('debug_image_topic').value
 
@@ -51,7 +69,17 @@ class CubeDetectorNode(Node):
 
         self.bridge = CvBridge()
         self.kernel = np.ones((5, 5), np.uint8)
+        blob_h = int(self.get_parameter('min_blob_height_px').value)
+        self.vertical_kernel = np.ones((blob_h, 1), np.uint8)
 
+        # Intrinsics (fx, fy, cx, cy) from camera_info, camera pose in base_frame from TF (static)
+        self.intrinsics = None
+        self.cam_rot = None
+        self.cam_trans = None
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+
+        self.info_sub = self.create_subscription(CameraInfo, camera_info_topic, self._info_cb, 10)
         self.sub = self.create_subscription(Image, image_topic, self._image_cb, 10)
         self.det_pub = self.create_publisher(String, detections_topic, 10)
         self.dbg_pub = self.create_publisher(Image, debug_topic, 10)
@@ -61,6 +89,27 @@ class CubeDetectorNode(Node):
             f'cube_detector ready: listening on {image_topic}, '
             f'publishing detections on {detections_topic}'
         )
+
+    def _info_cb(self, msg: CameraInfo):
+        if msg.k[0] > 0.0:
+            self.intrinsics = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
+
+    def _lookup_camera_pose(self, camera_frame: str) -> bool:
+        if self.cam_rot is not None:
+            return True
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base_frame, camera_frame, Time())
+        except Exception:
+            return False
+        q = tf.transform.rotation
+        t = tf.transform.translation
+        self.cam_rot = quat_to_matrix(q.x, q.y, q.z, q.w)
+        self.cam_trans = (t.x, t.y, t.z)
+        self.get_logger().info(
+            f'Camera pose in {self.base_frame}: t=({t.x:.3f}, {t.y:.3f}, {t.z:.3f}); '
+            'using ground-plane cube distance'
+        )
+        return True
 
     def _build_color_masks(self, hsv: np.ndarray) -> dict:
         s_min, v_min = self.min_sat, self.min_val
@@ -75,9 +124,10 @@ class CubeDetectorNode(Node):
 
         return {'red': mask_red, 'green': mask_green, 'blue': mask_blue}
 
-    def _detect_single_color(self, mask: np.ndarray, img_w: int, img_h: int) -> dict:
+    def _detect_single_color(self, mask: np.ndarray, img_w: int, img_h: int, use_ground: bool) -> dict:
         cleaned = cv2.morphologyEx(mask, cv2.MORPH_OPEN, self.kernel)
         cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, self.kernel)
+        cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_OPEN, self.vertical_kernel)
 
         contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         best = None
@@ -105,16 +155,30 @@ class CubeDetectorNode(Node):
         cy = y + h * 0.5
         cx_norm = (cx - img_w * 0.5) / (img_w * 0.5)  # [-1 (left), +1 (right)]
         cy_norm = (cy - img_h * 0.5) / (img_h * 0.5)
-        est_dist = (self.focal_px * self.cube_size) / max(float(h), 1.0)
 
-        return {
+        result = {
             'detected': True,
             'cx_norm': round(float(cx_norm), 4),
             'cy_norm': round(float(cy_norm), 4),
             'area_px': round(float(area), 1),
             'bbox': [int(x), int(y), int(w), int(h)],
-            'est_distance_m': round(float(est_dist), 3),
         }
+
+        center = None
+        if use_ground and y + h < img_h - 2:  # bottom edge visible, not clipped by the image border
+            fx, fy, pcx, pcy = self.intrinsics
+            center = cube_center_from_bbox(
+                cx, float(y + h), fx, fy, pcx, pcy, self.cam_rot, self.cam_trans, self.cube_size * 0.5
+            )
+        if center is not None:
+            result['base_x'] = round(center[0], 3)
+            result['base_y'] = round(center[1], 3)
+            result['est_distance_m'] = round(center[2], 3)
+        else:
+            # Height-based pinhole fallback (the width grows when the cube is seen at an angle)
+            focal = self.intrinsics[1] if self.intrinsics else self.focal_px
+            result['est_distance_m'] = round(focal * self.cube_size / max(float(h), 1.0), 3)
+        return result
 
     def _image_cb(self, msg: Image):
         try:
@@ -129,6 +193,7 @@ class CubeDetectorNode(Node):
         img_h, img_w = bgr.shape[:2]
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
         masks = self._build_color_masks(hsv)
+        use_ground = self.intrinsics is not None and self._lookup_camera_pose(msg.header.frame_id)
 
         results = {}
         draw_colors = {
@@ -143,7 +208,7 @@ class CubeDetectorNode(Node):
             cv2.line(annotated, (img_w // 2, 0), (img_w // 2, img_h), (200, 200, 200), 1)
 
         for color_name, mask in masks.items():
-            det = self._detect_single_color(mask, img_w, img_h)
+            det = self._detect_single_color(mask, img_w, img_h, use_ground)
             results[color_name] = det
             if annotated is not None and det['detected']:
                 x, y, w, h = det['bbox']

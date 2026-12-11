@@ -3,11 +3,18 @@
 Hands-free automatic SLAM mapping sweep (pre-mission preparation helper).
 
 Drives push_bot slowly through all three arena zones and both inner-wall gates
-twice (enabling SLAM Toolbox loop closure) while staying completely clear of
-the three colored cubes at (-1.6, +/-1.2 / 0.0).
+(enabling SLAM Toolbox loop closure) while staying completely clear of
+the three colored cubes at (-1.6, +/-1.2 / 0.0). The whole loop is driven
+`laps` times (default 2) so every wall is re-observed after loop closure.
+
+Heading drift during fast in-place spins produced a rotated "ghost" east wall in
+the first saved map, so turns are capped at a slow rate, the robot pauses briefly
+at every waypoint to let scan matching settle, and the open right zone is covered
+with a 90-degree-corner loop instead of 180-degree spins.
 
 Usage (while Gazebo + slam.launch.py are running):
   ros2 run push_bot_mission auto_mapper
+  ros2 run push_bot_mission auto_mapper --ros-args -p laps:=3
 Then save the map:
   /workspace/scripts/save_map.sh
 """
@@ -36,10 +43,14 @@ MAPPING_LOOP_ARENA = [
     (-0.35, 0.00),    # Gate 1 center
     (0.30, -0.35),    # Middle zone
     (0.90, -0.40),    # Gate 2 center
-    (1.85, -0.40),    # Right zone center
-    (1.85, 1.20),     # Scan north-east corner
-    (1.85, -1.20),    # Scan south-east corner
-    (1.85, -0.40),    # Re-align to Gate 2
+    # Right zone: one counter-clockwise rectangle with 90-degree corners (target zones are
+    # flat decals, so driving over them is fine); every corner sees two walls
+    (1.50, -0.40),
+    (1.50, -1.40),    # South-west corner of the loop
+    (2.50, -1.40),    # South-east
+    (2.50, 1.40),     # North-east
+    (1.50, 1.40),     # North-west
+    (1.50, -0.40),    # Close the right-zone loop (loop closure!)
     (0.90, -0.40),    # Gate 2 return (loop closure!)
     (0.30, -0.20),    # Middle zone return
     (-0.35, 0.00),    # Gate 1 return (loop closure!)
@@ -48,6 +59,9 @@ MAPPING_LOOP_ARENA = [
     (-2.40, -1.35),   # Return near start pose (final loop closure!)
 ]
 
+MAX_TURN_RATE = 0.35   # rad/s; slow spins keep odometry heading drift small for scan matching
+SETTLE_TIME_S = 0.8    # pause at each waypoint so SLAM integrates a few stationary scans
+
 
 class AutoMapperNode(Node):
     def __init__(self):
@@ -55,18 +69,24 @@ class AutoMapperNode(Node):
             'auto_mapper',
             parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)],
         )
+        self.declare_parameter('laps', 2)
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
 
+        laps = max(1, int(self.get_parameter('laps').value))
+        self.route = MAPPING_LOOP_ARENA * laps
         self.pose: Optional[tuple[float, float, float]] = None
         self.wp_idx = 0
         self.done = False
         self.dt = 0.05
-        self.heading_pid = DiscretePID(kp=1.5, ki=0.0, kd=0.15, u_min=-0.65, u_max=0.65)
+        self.settle_until = 0.0
+        self.heading_pid = DiscretePID(
+            kp=1.2, ki=0.0, kd=0.15, u_min=-MAX_TURN_RATE, u_max=MAX_TURN_RATE
+        )
 
         self.timer = self.create_timer(self.dt, self._step)
         self.get_logger().info(
-            f'auto_mapper started ({len(MAPPING_LOOP_ARENA)} waypoints). '
+            f'auto_mapper started ({laps} laps, {len(self.route)} waypoints). '
             'Waiting for /odom...'
         )
 
@@ -86,11 +106,18 @@ class AutoMapperNode(Node):
         msg.angular.z = float(w_s)
         self.cmd_pub.publish(msg)
 
+    def _now(self) -> float:
+        return self.get_clock().now().nanoseconds * 1e-9
+
     def _step(self):
         if self.done or self.pose is None:
             return
 
-        if self.wp_idx >= len(MAPPING_LOOP_ARENA):
+        if self._now() < self.settle_until:
+            self._publish(0.0, 0.0)
+            return
+
+        if self.wp_idx >= len(self.route):
             self._publish(0.0, 0.0)
             self.done = True
             self.get_logger().info(
@@ -99,16 +126,18 @@ class AutoMapperNode(Node):
             return
 
         x, y, yaw = self.pose
-        tx, ty = MAPPING_LOOP_ARENA[self.wp_idx]
+        tx, ty = self.route[self.wp_idx]
         dist = math.hypot(tx - x, ty - y)
 
         if dist <= 0.14:
             self.get_logger().info(
-                f'Reached mapping waypoint {self.wp_idx + 1}/{len(MAPPING_LOOP_ARENA)} '
+                f'Reached mapping waypoint {self.wp_idx + 1}/{len(self.route)} '
                 f'({tx:.2f}, {ty:.2f})'
             )
             self.wp_idx += 1
             self.heading_pid.reset()
+            self.settle_until = self._now() + SETTLE_TIME_S
+            self._publish(0.0, 0.0)
             return
 
         desired_yaw = math.atan2(ty - y, tx - x)
@@ -116,12 +145,12 @@ class AutoMapperNode(Node):
         w_cmd = self.heading_pid.update(yaw_err, self.dt)
 
         # Rotate in place first if heading error is large (keeps SLAM scan matching crisp!)
-        if abs(yaw_err) > 0.45:
+        if abs(yaw_err) > 0.35:
             v_cmd = 0.0
-        elif abs(yaw_err) > 0.20:
-            v_cmd = 0.16
+        elif abs(yaw_err) > 0.15:
+            v_cmd = 0.10
         else:
-            v_cmd = 0.28
+            v_cmd = 0.20
 
         self._publish(v_cmd, w_cmd)
 

@@ -10,19 +10,26 @@ Key Engineering Capabilities (aligned with Course Slides & Project Brief):
      bearing (`cx_norm`) and pinhole distance (`est_distance_m`).
   3. Dynamic Nav2 A* pushing path generation (`ComputePathToPose`) from the
      engaged cube pose through both inner-wall gates to the matching target zone,
-     tracked by a low-speed curvature-regulated discrete-time PID controller with
-     proportional differential-drive wheel-speed scaling and LiDAR wall guard.
-  4. Recovery state (`RECOVER`) with bounded retries for robustness.
+     always ending with a straight 0.45 m +X run-in so the cube enters the zone
+     square-on, tracked by a low-speed curvature-regulated discrete-time PID
+     controller with proportional differential-drive wheel-speed scaling.
+  4. LiDAR corridor guard that accounts for the cube sticking out 0.34 m ahead of
+     the LiDAR, so pushing stops before the cube reaches a wall.
+  5. Camera-verified delivery: after backing out, the cube must be seen fully
+     inside the matching target zone before it counts as delivered.
+  6. Recovery state (`RECOVER`) with bounded retries that re-locates the cube with
+     the camera and approaches it where it is now (not where it started).
 
 FSM Flow:
   WAIT_READY -> NAV_TO_PRE_PUSH -> VISUAL_ALIGN -> ENGAGE_CUBE
              -> PLAN_PUSH_PATH (Nav2 A*) -> PUSH_TO_TARGET
-             -> RELEASE_AND_BACKOUT -> (next cube) -> MISSION_COMPLETE
+             -> RELEASE_AND_BACKOUT -> VERIFY_DELIVERY -> (next cube) -> MISSION_COMPLETE
 """
 
 from enum import Enum
 import json
 import math
+import statistics
 from typing import Optional
 
 from action_msgs.msg import GoalStatus
@@ -36,6 +43,12 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 import tf2_ros
 
+from push_bot_mission.arena_geometry import (
+    corridor_clearance,
+    cube_in_target_zone,
+    recovery_approach_poses,
+    straight_final_approach,
+)
 from push_bot_mission.pid_controller import DiscretePID, clamp, scale_diff_drive_cmd, wrap_angle
 
 
@@ -47,6 +60,7 @@ class MissionState(Enum):
     PLAN_PUSH_PATH = 'PLAN_PUSH_PATH'
     PUSH_TO_TARGET = 'PUSH_TO_TARGET'
     RELEASE_AND_BACKOUT = 'RELEASE_AND_BACKOUT'
+    VERIFY_DELIVERY = 'VERIFY_DELIVERY'
     RECOVER = 'RECOVER'
     MISSION_COMPLETE = 'MISSION_COMPLETE'
 
@@ -126,7 +140,7 @@ class AutonomousMissionNode(Node):
         self.declare_parameter('align_tolerance_norm', 0.08)
         self.declare_parameter('align_timeout_s', 15.0)
         self.declare_parameter('engage_speed', 0.16)
-        self.declare_parameter('engage_extra_push_m', 0.14)
+        self.declare_parameter('engage_standoff_m', 0.14)
         self.declare_parameter('push_speed_straight', 0.22)
         self.declare_parameter('push_speed_turn', 0.11)
         self.declare_parameter('push_heading_kp', 1.25)
@@ -135,9 +149,19 @@ class AutonomousMissionNode(Node):
         self.declare_parameter('push_max_w', 0.45)
         self.declare_parameter('waypoint_tolerance_m', 0.14)
         self.declare_parameter('final_target_tolerance_m', 0.07)
+        self.declare_parameter('final_run_in_m', 0.45)
+        self.declare_parameter('final_lookahead_m', 0.30)
         self.declare_parameter('backout_speed', -0.20)
         self.declare_parameter('backout_distance_m', 0.45)
-        self.declare_parameter('wall_safety_dist_m', 0.28)
+        self.declare_parameter('cube_front_offset_m', 0.34)
+        self.declare_parameter('robot_rear_offset_m', 0.26)
+        self.declare_parameter('guard_half_width_m', 0.17)
+        self.declare_parameter('wall_margin_m', 0.08)
+        self.declare_parameter('verify_timeout_s', 3.0)
+        self.declare_parameter('verify_min_samples', 5)
+        self.declare_parameter('verify_zone_tolerance_m', 0.0)
+        self.declare_parameter('recover_locate_s', 1.5)
+        self.declare_parameter('recover_standoff_m', 0.60)
         self.declare_parameter('max_retries_per_cube', 2)
         self.declare_parameter('max_mission_time_s', 480.0)
 
@@ -163,14 +187,27 @@ class AutonomousMissionNode(Node):
         self.align_tol = float(self.get_parameter('align_tolerance_norm').value)
         self.align_timeout = float(self.get_parameter('align_timeout_s').value)
         self.engage_speed = float(self.get_parameter('engage_speed').value)
-        self.engage_extra = float(self.get_parameter('engage_extra_push_m').value)
+        # Gap left between pusher and cube when ENGAGE stops; contact happens at push speed
+        self.engage_standoff = float(self.get_parameter('engage_standoff_m').value)
         self.push_v_straight = float(self.get_parameter('push_speed_straight').value)
         self.push_v_turn = float(self.get_parameter('push_speed_turn').value)
         self.wp_tol = float(self.get_parameter('waypoint_tolerance_m').value)
         self.final_tol = float(self.get_parameter('final_target_tolerance_m').value)
+        self.final_run_in = float(self.get_parameter('final_run_in_m').value)
+        self.final_lookahead = float(self.get_parameter('final_lookahead_m').value)
         self.backout_speed = float(self.get_parameter('backout_speed').value)
         self.backout_dist = float(self.get_parameter('backout_distance_m').value)
-        self.wall_safety = float(self.get_parameter('wall_safety_dist_m').value)
+        # LiDAR guards measured from the LiDAR (base_link x = 0): stop before the cube front
+        # (0.34 m ahead) or the robot rear (0.26 m behind) gets within wall_margin of a wall
+        wall_margin = float(self.get_parameter('wall_margin_m').value)
+        self.front_guard = float(self.get_parameter('cube_front_offset_m').value) + wall_margin
+        self.rear_guard = float(self.get_parameter('robot_rear_offset_m').value) + wall_margin
+        self.guard_half_width = float(self.get_parameter('guard_half_width_m').value)
+        self.verify_timeout = float(self.get_parameter('verify_timeout_s').value)
+        self.verify_min_samples = int(self.get_parameter('verify_min_samples').value)
+        self.verify_tol = float(self.get_parameter('verify_zone_tolerance_m').value)
+        self.recover_locate_s = float(self.get_parameter('recover_locate_s').value)
+        self.recover_standoff = float(self.get_parameter('recover_standoff_m').value)
         self.max_retries = int(self.get_parameter('max_retries_per_cube').value)
         self.max_mission_time = float(self.get_parameter('max_mission_time_s').value)
 
@@ -198,8 +235,16 @@ class AutonomousMissionNode(Node):
 
         self.latest_detections: dict = {}
         self.last_det_time = -1.0
-        self.front_min_wall = 10.0
-        self.rear_min_wall = 10.0
+        self._det_seq = 0
+        self.front_clear = 10.0
+        self.rear_clear = 10.0
+
+        self._approach_poses: list[tuple[float, float, float]] = []
+        self._last_known_cube_pos: Optional[tuple[float, float]] = None
+        self._cube_samples: list[tuple[float, float]] = []
+        self._sample_seq = 0
+        self._recover_backed_out = False
+        self._recover_locate_start = 0.0
 
         self._nav_goal_sent = False
         self._nav_result_status: Optional[int] = None
@@ -241,6 +286,8 @@ class AutonomousMissionNode(Node):
         self._path_ready = False
         self._align_stable_ticks = 0
         self._action_start_pose = None
+        self._cube_samples = []
+        self._recover_backed_out = False
 
         if new_state == MissionState.NAV_TO_PRE_PUSH:
             self.approach_idx = 0
@@ -256,6 +303,48 @@ class AutonomousMissionNode(Node):
         suffix = f' — {reason}' if reason else ''
         self.get_logger().info(
             f'[FSM] {old_state.value} -> {new_state.value} (cube={cube_label}){suffix}'
+        )
+
+    def _start_approach(self, poses, reason: str):
+        self._approach_poses = list(poses)
+        self._transition(MissionState.NAV_TO_PRE_PUSH, reason)
+
+    def _finish_cube(self, delivered: bool, reason: str):
+        """Close out the current cube (delivered or given up) and move to the next one."""
+        color = self._current_color()
+        if delivered:
+            self.delivered_cubes.append(color)
+        self.retries_for_cube = 0
+        self._last_known_cube_pos = None
+        self.cube_idx += 1
+
+        total_elapsed = self._now_sec() - (self.mission_start_time or self._now_sec())
+        summary = (
+            f'Delivered {len(self.delivered_cubes)}/{len(self.cube_order)} '
+            f'({self.delivered_cubes}) in {total_elapsed:.1f}s'
+        )
+        if self.cube_idx >= len(self.cube_order):
+            self._transition(MissionState.MISSION_COMPLETE, f'{reason}. {summary}')
+        else:
+            self._start_approach(
+                self._current_mission()['approach_poses'],
+                f'{reason}. {summary}; next cube: {self._current_color()}',
+            )
+
+    def _collect_cube_sample(self) -> None:
+        """Add one map-frame cube estimate from each new camera frame of the current color."""
+        if self._det_seq == self._sample_seq:
+            return
+        self._sample_seq = self._det_seq
+        det = self.latest_detections.get(self._current_color(), {'detected': False})
+        est = self._estimate_cube_map_pos(det)
+        if est is not None:
+            self._cube_samples.append(est)
+
+    def _median_cube_sample(self) -> tuple[float, float]:
+        return (
+            statistics.median(p[0] for p in self._cube_samples),
+            statistics.median(p[1] for p in self._cube_samples),
         )
 
     def _send_cmd(self, v: float, w: float):
@@ -284,24 +373,34 @@ class AutonomousMissionNode(Node):
             return None
 
     def _estimate_cube_map_pos(self, det: dict) -> Optional[tuple[float, float]]:
-        """Project OpenCV camera detection (cx_norm, est_distance_m) into `map` frame via TF2."""
-        cam_pose = self._lookup_2d_pose('map', 'camera_link')
-        if cam_pose is None or not det.get('detected', False):
+        """Project the OpenCV camera detection into the `map` frame via TF2."""
+        if not det.get('detected', False):
             return None
-
-        cx_norm = float(det['cx_norm'])
         dist = float(det['est_distance_m'])
         if not (0.15 <= dist <= 3.5):
             return None
 
-        # Horizontal bearing angle in camera_link (+Y left, +X forward)
-        bearing = -math.atan(cx_norm * math.tan(CAMERA_HFOV_RAD * 0.5))
-        cam_x, cam_y, cam_yaw = cam_pose
-        world_angle = cam_yaw + bearing
-        # Add half cube size (0.09 m) from front face to cube center
-        center_dist = dist + 0.09
-        est_x = cam_x + center_dist * math.cos(world_angle)
-        est_y = cam_y + center_dist * math.sin(world_angle)
+        if 'base_x' in det:
+            # Ground-plane estimate from the detector, already in base_footprint
+            robot = self._lookup_2d_pose('map', 'base_footprint')
+            if robot is None:
+                return None
+            rx, ry, ryaw = robot
+            bx, by = float(det['base_x']), float(det['base_y'])
+            est_x = rx + bx * math.cos(ryaw) - by * math.sin(ryaw)
+            est_y = ry + bx * math.sin(ryaw) + by * math.cos(ryaw)
+        else:
+            cam_pose = self._lookup_2d_pose('map', 'camera_link')
+            if cam_pose is None:
+                return None
+            # Horizontal bearing angle in camera_link (+Y left, +X forward)
+            bearing = -math.atan(float(det['cx_norm']) * math.tan(CAMERA_HFOV_RAD * 0.5))
+            cam_x, cam_y, cam_yaw = cam_pose
+            world_angle = cam_yaw + bearing
+            # Add half cube size (0.09 m) from front face to cube center
+            center_dist = dist + 0.09
+            est_x = cam_x + center_dist * math.cos(world_angle)
+            est_y = cam_y + center_dist * math.sin(world_angle)
 
         if -2.9 <= est_x <= 2.9 and -1.9 <= est_y <= 1.9:
             return (est_x, est_y)
@@ -313,22 +412,17 @@ class AutonomousMissionNode(Node):
             data = json.loads(msg.data)
             self.latest_detections = data.get('cubes', {})
             self.last_det_time = self._now_sec()
+            self._det_seq += 1
         except Exception as exc:
             self.get_logger().warning(f'Invalid perception JSON: {exc}')
 
     def _scan_cb(self, msg: LaserScan):
-        front_min = 10.0
-        rear_min = 10.0
-        for i, r in enumerate(msg.ranges):
-            if not math.isfinite(r) or r < msg.range_min or r > msg.range_max:
-                continue
-            ang = wrap_angle(msg.angle_min + i * msg.angle_increment)
-            if abs(ang) <= math.radians(25.0):
-                front_min = min(front_min, r)
-            elif abs(ang) >= math.radians(155.0):
-                rear_min = min(rear_min, r)
-        self.front_min_wall = front_min
-        self.rear_min_wall = rear_min
+        # Only hits inside the robot-width corridor count, so gate posts beside the path
+        # do not trip the guard but a wall in front of the cube does
+        self.front_clear, self.rear_clear = corridor_clearance(
+            msg.ranges, msg.angle_min, msg.angle_increment,
+            msg.range_min, msg.range_max, self.guard_half_width,
+        )
 
     # ==================== NAV2 ACTION HELPERS ====================
     def _make_pose_stamped(self, x: float, y: float, yaw: float) -> PoseStamped:
@@ -379,11 +473,19 @@ class AutonomousMissionNode(Node):
             self.get_logger().warning(
                 'Nav2 ComputePathToPose rejected — using fallback waypoints for robustness'
             )
-            self._computed_push_waypoints = list(self._current_mission()['fallback_push_waypoints'])
+            self._computed_push_waypoints = self._fallback_push_waypoints()
             self._path_ready = True
             return
         result_future = goal_handle.get_result_async()
         result_future.add_done_callback(self._on_path_result)
+
+    def _fallback_push_waypoints(self) -> list[tuple[float, float]]:
+        tx, ty, _ = self._current_mission()['target_delivery_pose']
+        pose = self._lookup_2d_pose('map', 'base_footprint') or (-3.0, 0.0, 0.0)
+        return straight_final_approach(
+            list(self._current_mission()['fallback_push_waypoints']), (tx, ty),
+            self.final_run_in, (pose[0], pose[1]),
+        )
 
     def _on_path_result(self, future):
         result = future.result()
@@ -405,7 +507,9 @@ class AutonomousMissionNode(Node):
                     sampled.append((round(px, 3), round(py, 3)))
                     last_x, last_y = px, py
 
-            sampled.append((tx, ty))
+            # A diagonal last leg would shift the cube sideways (0.25 m * sin(heading)), so the
+            # path always ends with a straight +X run-in to the delivery pose
+            sampled = straight_final_approach(sampled, (tx, ty), self.final_run_in, (start_x, start_y))
             self._computed_push_waypoints = sampled
             self.get_logger().info(
                 f'[A* PLAN] Nav2 ComputePathToPose produced {len(raw_poses)} raw poses '
@@ -415,7 +519,7 @@ class AutonomousMissionNode(Node):
             self.get_logger().warning(
                 'Nav2 ComputePathToPose failed — falling back to precomputed gate waypoints'
             )
-            self._computed_push_waypoints = list(self._current_mission()['fallback_push_waypoints'])
+            self._computed_push_waypoints = self._fallback_push_waypoints()
 
         self._path_ready = True
 
@@ -443,7 +547,7 @@ class AutonomousMissionNode(Node):
                 self.get_logger().info(
                     f'All subsystems ready (pose={pose[0]:.2f},{pose[1]:.2f}). Starting timed mission!'
                 )
-                self._transition(MissionState.NAV_TO_PRE_PUSH, 'System ready')
+                self._start_approach(self._current_mission()['approach_poses'], 'System ready')
             return
 
         if self.state == MissionState.MISSION_COMPLETE:
@@ -468,11 +572,13 @@ class AutonomousMissionNode(Node):
             self._handle_push_to_target(pose)
         elif self.state == MissionState.RELEASE_AND_BACKOUT:
             self._handle_release_and_backout(pose)
+        elif self.state == MissionState.VERIFY_DELIVERY:
+            self._handle_verify_delivery()
         elif self.state == MissionState.RECOVER:
             self._handle_recover(pose)
 
     def _handle_nav_to_pre_push(self):
-        poses = self._current_mission()['approach_poses']
+        poses = self._approach_poses
         if not self._nav_goal_sent:
             px, py, pyaw = poses[self.approach_idx]
             self.get_logger().info(
@@ -528,6 +634,7 @@ class AutonomousMissionNode(Node):
             est_pos = self._estimate_cube_map_pos(det)
             if est_pos is not None:
                 self._estimated_cube_map_pos = est_pos
+                self._last_known_cube_pos = est_pos
             if self._align_stable_ticks >= 6:
                 if self._estimated_cube_map_pos is not None:
                     ex, ey = self._estimated_cube_map_pos
@@ -544,22 +651,23 @@ class AutonomousMissionNode(Node):
             self._send_cmd(0.0, w_cmd)
 
     def _handle_engage_cube(self, pose: tuple[float, float, float]):
-        if self.front_min_wall < self.wall_safety:
+        if self.front_clear < self.front_guard:
             self._stop_robot()
-            self._recover_reason = f'Wall too close during engage ({self.front_min_wall:.2f}m)'
+            self._recover_reason = f'Wall too close during engage ({self.front_clear:.2f}m ahead)'
             self._transition(MissionState.RECOVER, self._recover_reason)
             return
 
         x, y, yaw = pose
-        # Prefer real-time Camera+TF2 estimated cube coordinates; fallback to nominal only if unavailable
+        # Prefer real-time Camera+TF2 cube coordinates, then the last sighting, then the nominal start
         cx, cy = (
             self._estimated_cube_map_pos
-            if self._estimated_cube_map_pos is not None
-            else self._current_mission()['nominal_cube_pos']
+            or self._last_known_cube_pos
+            or self._current_mission()['nominal_cube_pos']
         )
 
         dist_to_cube = math.hypot(cx - x, cy - y)
-        if dist_to_cube <= (0.25 + self.engage_extra):
+        # Pocket center is 0.25 m ahead of base_footprint; stop engage_standoff before contact
+        if dist_to_cube <= (0.25 + self.engage_standoff):
             self._stop_robot()
             self._transition(
                 MissionState.PLAN_PUSH_PATH,
@@ -593,10 +701,11 @@ class AutonomousMissionNode(Node):
             )
 
     def _handle_push_to_target(self, pose: tuple[float, float, float]):
-        if self.front_min_wall < self.wall_safety:
+        if self.front_clear < self.front_guard:
             self._stop_robot()
             self._recover_reason = (
-                f'LiDAR wall clearance safety tripped ({self.front_min_wall:.2f}m < {self.wall_safety:.2f}m)'
+                f'LiDAR wall guard tripped: wall {self.front_clear:.2f}m ahead '
+                f'< {self.front_guard:.2f}m (cube front + margin)'
             )
             self._transition(MissionState.RECOVER, self._recover_reason)
             return
@@ -616,7 +725,7 @@ class AutonomousMissionNode(Node):
         is_final = self._wp_idx == len(waypoints) - 1
         tol = self.final_tol if is_final else self.wp_tol
 
-        if dist <= tol:
+        if dist <= tol or (is_final and x >= tx):
             self.get_logger().info(
                 f'[{self._current_color()}] Reached A* push waypoint '
                 f'{self._wp_idx + 1}/{len(waypoints)} ({tx:.2f}, {ty:.2f})'
@@ -624,7 +733,12 @@ class AutonomousMissionNode(Node):
             self._wp_idx += 1
             return
 
-        desired_yaw = math.atan2(ty - y, tx - x)
+        if is_final:
+            # Pure pursuit along the y = ty line: heading converges to +X instead of swinging
+            # toward the target point, so the cube stays centered in the zone
+            desired_yaw = math.atan2(ty - y, max(tx - x, self.final_lookahead))
+        else:
+            desired_yaw = math.atan2(ty - y, tx - x)
         yaw_err = wrap_angle(desired_yaw - yaw)
         w_cmd = self.push_pid.update(yaw_err, self.dt)
 
@@ -654,81 +768,100 @@ class AutonomousMissionNode(Node):
             pose[1] - self._action_start_pose[1],
         )
 
-        if moved >= self.backout_dist or self.rear_min_wall < self.wall_safety:
+        if moved >= self.backout_dist or self.rear_clear < self.rear_guard:
             self._stop_robot()
-            finished_color = self._current_color()
-            self.delivered_cubes.append(finished_color)
-            self.retries_for_cube = 0
-            self.cube_idx += 1
-
-            total_elapsed = self._now_sec() - (self.mission_start_time or self._now_sec())
-            self.get_logger().info(
-                f'DELIVERED {finished_color.upper()} cube! '
-                f'Delivered: {len(self.delivered_cubes)}/{len(self.cube_order)} '
-                f'in {total_elapsed:.1f}s'
+            self._transition(
+                MissionState.VERIFY_DELIVERY,
+                f'Backed out {moved:.2f}m; checking {self._current_color()} cube with camera',
             )
-
-            if self.cube_idx >= len(self.cube_order):
-                summary = (
-                    f'ALL {len(self.cube_order)} CUBES DELIVERED ({self.delivered_cubes}) '
-                    if len(self.delivered_cubes) == len(self.cube_order)
-                    else f'Delivered {len(self.delivered_cubes)}/{len(self.cube_order)} ({self.delivered_cubes}) '
-                )
-                self._transition(
-                    MissionState.MISSION_COMPLETE,
-                    f'{summary}in {total_elapsed:.1f}s!',
-                )
-            else:
-                self._transition(
-                    MissionState.NAV_TO_PRE_PUSH,
-                    f'Proceeding to next cube: {self._current_color()}',
-                )
             return
 
         self._send_cmd(self.backout_speed, 0.0)
+
+    def _handle_verify_delivery(self):
+        """Count the cube only if the camera sees it fully inside the matching target zone."""
+        self._stop_robot()
+        color = self._current_color()
+        elapsed = self._now_sec() - self.state_enter_time
+        if elapsed >= 0.5:  # let the robot settle after backing out
+            self._collect_cube_sample()
+
+        if len(self._cube_samples) >= self.verify_min_samples:
+            ex, ey = self._median_cube_sample()
+            self._last_known_cube_pos = (ex, ey)
+            if cube_in_target_zone((ex, ey), color, self.verify_tol):
+                total_elapsed = self._now_sec() - (self.mission_start_time or self._now_sec())
+                self.get_logger().info(
+                    f'DELIVERED {color.upper()} cube! Camera sees it inside the target zone '
+                    f'at ({ex:.2f}, {ey:.2f}) after {total_elapsed:.1f}s'
+                )
+                self._finish_cube(True, f'{color} delivery verified')
+            else:
+                self._recover_reason = f'{color} cube seen outside target zone at ({ex:.2f}, {ey:.2f})'
+                self._transition(MissionState.RECOVER, self._recover_reason)
+            return
+
+        if elapsed > self.verify_timeout:
+            self.get_logger().warning(
+                f'{color} cube not visible after release — delivery NOT confirmed, moving on'
+            )
+            self._finish_cube(False, f'{color} delivery not confirmed')
 
     def _handle_recover(self, pose: tuple[float, float, float]):
         if self._action_start_pose is None:
             self._action_start_pose = pose
 
-        moved = math.hypot(
-            pose[0] - self._action_start_pose[0],
-            pose[1] - self._action_start_pose[1],
-        )
-        elapsed = self._now_sec() - self.state_enter_time
+        if not self._recover_backed_out:
+            moved = math.hypot(
+                pose[0] - self._action_start_pose[0],
+                pose[1] - self._action_start_pose[1],
+            )
+            elapsed = self._now_sec() - self.state_enter_time
+            if moved < 0.25 and elapsed < 1.5 and self.rear_clear > self.rear_guard:
+                self._send_cmd(-0.18, 0.0)
+                return
+            self._recover_backed_out = True
+            self._recover_locate_start = self._now_sec()
 
-        if moved < 0.25 and elapsed < 1.5 and self.rear_min_wall > self.wall_safety:
-            self._send_cmd(-0.18, 0.0)
-            return
-
+        # Re-locate the cube with the camera: after an interrupted push it is no longer
+        # where it started, and Nav2 cannot see it
         self._stop_robot()
+        self._collect_cube_sample()
+        locating = self._now_sec() - self._recover_locate_start < self.recover_locate_s
+        if len(self._cube_samples) < 3 and locating:
+            return
+        if self._cube_samples:
+            self._last_known_cube_pos = self._median_cube_sample()
+
         self.retries_for_cube += 1
         color = self._current_color()
+        if self.retries_for_cube > self.max_retries:
+            self.get_logger().error(f'[RECOVER] Max retries exceeded for {color} cube — skipping.')
+            self._finish_cube(False, f'Skipped {color}')
+            return
 
-        if self.retries_for_cube <= self.max_retries:
-            self.get_logger().warning(
-                f'[RECOVER] Retry {self.retries_for_cube}/{self.max_retries} for {color} cube '
-                f'(cause: {self._recover_reason})'
+        if self._last_known_cube_pos is not None:
+            cube = self._last_known_cube_pos
+            poses = recovery_approach_poses(
+                cube, color, (pose[0], pose[1]), self.recover_standoff,
+                min_clearance=0.30, cube_keepout=0.40,
             )
-            self._transition(MissionState.NAV_TO_PRE_PUSH, f'Recovery retry for {color}')
+            where = f'cube at ({cube[0]:.2f}, {cube[1]:.2f})'
+            if not poses:
+                self.get_logger().error(
+                    f'[RECOVER] {color} cube at ({cube[0]:.2f}, {cube[1]:.2f}) is pinned at a wall; '
+                    'no pre-push pose reachable — skipping.'
+                )
+                self._finish_cube(False, f'Skipped {color}')
+                return
         else:
-            self.get_logger().error(
-                f'[RECOVER] Max retries exceeded for {color} cube — skipping.'
-            )
-            self.retries_for_cube = 0
-            self.cube_idx += 1
-            if self.cube_idx >= len(self.cube_order):
-                total_elapsed = self._now_sec() - (self.mission_start_time or self._now_sec())
-                self._transition(
-                    MissionState.MISSION_COMPLETE,
-                    f'Delivered {len(self.delivered_cubes)}/{len(self.cube_order)} '
-                    f'({self.delivered_cubes}) in {total_elapsed:.1f}s',
-                )
-            else:
-                self._transition(
-                    MissionState.NAV_TO_PRE_PUSH,
-                    f'Skipped {color}; moving to {self._current_color()}',
-                )
+            poses = self._current_mission()['approach_poses']
+            where = 'cube not located, using nominal approach'
+        self.get_logger().warning(
+            f'[RECOVER] Retry {self.retries_for_cube}/{self.max_retries} for {color} cube '
+            f'(cause: {self._recover_reason}; {where})'
+        )
+        self._start_approach(poses, f'Recovery retry for {color} ({where})')
 
 
 def main(args=None):
