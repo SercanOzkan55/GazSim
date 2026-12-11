@@ -38,7 +38,9 @@ from nav2_msgs.action import ComputePathToPose, NavigateToPose
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String
 import tf2_ros
@@ -72,9 +74,11 @@ CUBE_MISSIONS = {
     'blue': {
         'nominal_cube_pos': (-1.60, -1.20),
         'target_delivery_pose': (2.10, -1.20, 0.0),  # Stops 0.25m before (2.35, -1.20)
-        # Robot starts at (-2.4, -1.4): go directly behind blue cube, angled toward Gate 1
+        # Robot starts at (-2.4, -1.4): go directly behind blue cube, square to its face.
+        # The cubes are axis-aligned; at a 32-degree approach a cube is 0.248 m wide to the
+        # pusher, wider than the 0.24 m pocket, so it rides a wing tip ~0.13 m off-center.
         'approach_poses': [
-            (-2.12, -1.52, 0.56),
+            (-2.22, -1.20, 0.0),
         ],
         'fallback_push_waypoints': [
             (-1.05, -0.55),
@@ -105,12 +109,12 @@ CUBE_MISSIONS = {
     },
     'red': {
         'nominal_cube_pos': (-1.60, 1.20),
-        'target_delivery_pose': (2.12, 1.18, 0.0),   # Places cube inside (2.35+/-0.21, 1.20+/-0.21)
+        'target_delivery_pose': (2.10, 1.20, 0.0),   # Stops 0.25m before (2.35, 1.20)
         # After Blue and Green are cleared, route via the empty center/west corridor
-        # to get cleanly behind Red without touching it!
+        # to get cleanly behind Red (square to its face) without touching it!
         'approach_poses': [
             (-2.30, 0.00, 1.57),
-            (-2.12, 1.52, -0.56),
+            (-2.22, 1.20, 0.0),
         ],
         'fallback_push_waypoints': [
             (-1.05, 0.55),
@@ -119,7 +123,7 @@ CUBE_MISSIONS = {
             (0.90, -0.35),
             (1.45, 0.35),
             (1.70, 1.05),
-            (2.12, 1.18),
+            (2.10, 1.20),
         ],
     },
 }
@@ -141,15 +145,17 @@ class AutonomousMissionNode(Node):
         self.declare_parameter('align_timeout_s', 15.0)
         self.declare_parameter('engage_speed', 0.16)
         self.declare_parameter('engage_standoff_m', 0.14)
+        self.declare_parameter('seat_distance_m', 0.22)
         self.declare_parameter('push_speed_straight', 0.22)
         self.declare_parameter('push_speed_turn', 0.11)
         self.declare_parameter('push_heading_kp', 1.25)
         self.declare_parameter('push_heading_ki', 0.04)
         self.declare_parameter('push_heading_kd', 0.15)
         self.declare_parameter('push_max_w', 0.45)
+        self.declare_parameter('push_min_turn_radius_m', 0.35)
         self.declare_parameter('waypoint_tolerance_m', 0.14)
         self.declare_parameter('final_target_tolerance_m', 0.07)
-        self.declare_parameter('final_run_in_m', 0.45)
+        self.declare_parameter('final_run_in_m', 0.80)
         self.declare_parameter('final_lookahead_m', 0.30)
         self.declare_parameter('backout_speed', -0.20)
         self.declare_parameter('backout_distance_m', 0.45)
@@ -189,8 +195,11 @@ class AutonomousMissionNode(Node):
         self.engage_speed = float(self.get_parameter('engage_speed').value)
         # Gap left between pusher and cube when ENGAGE stops; contact happens at push speed
         self.engage_standoff = float(self.get_parameter('engage_standoff_m').value)
+        # Straight travel at the start of PUSH_TO_TARGET: closes the standoff and seats the cube
+        self.seat_distance = float(self.get_parameter('seat_distance_m').value)
         self.push_v_straight = float(self.get_parameter('push_speed_straight').value)
         self.push_v_turn = float(self.get_parameter('push_speed_turn').value)
+        self.push_min_radius = float(self.get_parameter('push_min_turn_radius_m').value)
         self.wp_tol = float(self.get_parameter('waypoint_tolerance_m').value)
         self.final_tol = float(self.get_parameter('final_target_tolerance_m').value)
         self.final_run_in = float(self.get_parameter('final_run_in_m').value)
@@ -710,6 +719,18 @@ class AutonomousMissionNode(Node):
             self._transition(MissionState.RECOVER, self._recover_reason)
             return
 
+        x, y, yaw = pose
+        if self._action_start_pose is None:
+            self._action_start_pose = pose
+        sx, sy, syaw = self._action_start_pose
+        if math.hypot(x - sx, y - sy) < self.seat_distance:
+            # Drive straight until the cube sits against the back plate. Turning while it is
+            # still in the pocket mouth lets it catch a wing tip and ride outside the pocket,
+            # which shifts it ~0.13 m sideways at delivery.
+            w_cmd = self.push_pid.update(wrap_angle(syaw - yaw), self.dt)
+            self._send_cmd(self.engage_speed, w_cmd)
+            return
+
         waypoints = self._computed_push_waypoints
         if self._wp_idx >= len(waypoints):
             self._stop_robot()
@@ -719,13 +740,16 @@ class AutonomousMissionNode(Node):
             )
             return
 
-        x, y, yaw = pose
         tx, ty = waypoints[self._wp_idx]
         dist = math.hypot(tx - x, ty - y)
         is_final = self._wp_idx == len(waypoints) - 1
         tol = self.final_tol if is_final else self.wp_tol
+        # Also count a waypoint once the robot has passed it along the path direction: with the
+        # minimum turning radius below, a sharp corner could otherwise make the robot circle it
+        px, py = waypoints[self._wp_idx - 1] if self._wp_idx > 0 else (sx, sy)
+        passed = (tx - px) * (x - tx) + (ty - py) * (y - ty) > 0.0
 
-        if dist <= tol or (is_final and x >= tx):
+        if dist <= tol or passed:
             self.get_logger().info(
                 f'[{self._current_color()}] Reached A* push waypoint '
                 f'{self._wp_idx + 1}/{len(waypoints)} ({tx:.2f}, {ty:.2f})'
@@ -742,9 +766,7 @@ class AutonomousMissionNode(Node):
         yaw_err = wrap_angle(desired_yaw - yaw)
         w_cmd = self.push_pid.update(yaw_err, self.dt)
 
-        if abs(yaw_err) > 0.45:
-            v_cmd = 0.07
-        elif abs(yaw_err) > 0.22:
+        if abs(yaw_err) > 0.22:
             v_cmd = self.push_v_turn
         else:
             v_cmd = self.push_v_straight
@@ -752,7 +774,11 @@ class AutonomousMissionNode(Node):
         if is_final and dist < 0.35:
             v_cmd = min(v_cmd, max(0.08, 0.55 * dist))
 
-        self._send_cmd(v_cmd, w_cmd)
+        # Never turn tighter than push_min_turn_radius while carrying the cube: in a near pivot
+        # the back plate stops pushing it and it slides out along a wing (seen in Gazebo as a
+        # ~0.13 m sideways offset at delivery)
+        w_max = v_cmd / self.push_min_radius
+        self._send_cmd(v_cmd, clamp(w_cmd, -w_max, w_max))
 
     def _handle_release_and_backout(self, pose: tuple[float, float, float]):
         elapsed = self._now_sec() - self.state_enter_time
@@ -865,16 +891,20 @@ class AutonomousMissionNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Let Ctrl-C arrive as KeyboardInterrupt while the context is still valid, so the
+    # node can shut down cleanly instead of racing rclpy's own signal handler
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = AutonomousMissionNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node._stop_robot()
+        # On Ctrl-C rclpy may already have shut the context down; publishing would then raise
+        if rclpy.ok():
+            node._stop_robot()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

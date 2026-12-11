@@ -21,13 +21,19 @@ import cv2
 from cv_bridge import CvBridge
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
 import tf2_ros
 
-from push_bot_perception.cube_geometry import cube_center_from_bbox, quat_to_matrix
+from push_bot_perception.cube_geometry import (
+    cube_center_from_bbox,
+    cube_silhouette_bottom,
+    quat_to_matrix,
+)
 
 
 class CubeDetectorNode(Node):
@@ -151,8 +157,11 @@ class CubeDetectorNode(Node):
             return {'detected': False}
 
         x, y, w, h, area = best
-        cx = x + w * 0.5
-        cy = y + h * 0.5
+        # The cube's own center column and bottom row: same-color target-zone lines touching the
+        # blob widen and deepen its box, which would bias the bearing and the distance
+        sil_col, sil_bottom = cube_silhouette_bottom(cleaned[y:y + h, x:x + w]) or (w * 0.5, h - 1)
+        cx = x + sil_col
+        cy = y + (sil_bottom + 1) * 0.5
         cx_norm = (cx - img_w * 0.5) / (img_w * 0.5)  # [-1 (left), +1 (right)]
         cy_norm = (cy - img_h * 0.5) / (img_h * 0.5)
 
@@ -165,10 +174,11 @@ class CubeDetectorNode(Node):
         }
 
         center = None
-        if use_ground and y + h < img_h - 2:  # bottom edge visible, not clipped by the image border
+        if use_ground and y + sil_bottom < img_h - 3:  # bottom edge not clipped by the image
             fx, fy, pcx, pcy = self.intrinsics
             center = cube_center_from_bbox(
-                cx, float(y + h), fx, fy, pcx, pcy, self.cam_rot, self.cam_trans, self.cube_size * 0.5
+                cx, float(y + sil_bottom + 1), fx, fy, pcx, pcy,
+                self.cam_rot, self.cam_trans, self.cube_size * 0.5,
             )
         if center is not None:
             result['base_x'] = round(center[0], 3)
@@ -177,7 +187,7 @@ class CubeDetectorNode(Node):
         else:
             # Height-based pinhole fallback (the width grows when the cube is seen at an angle)
             focal = self.intrinsics[1] if self.intrinsics else self.focal_px
-            result['est_distance_m'] = round(focal * self.cube_size / max(float(h), 1.0), 3)
+            result['est_distance_m'] = round(focal * self.cube_size / float(sil_bottom + 1), 3)
         return result
 
     def _image_cb(self, msg: Image):
@@ -252,15 +262,17 @@ class CubeDetectorNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Let Ctrl-C arrive as KeyboardInterrupt while the context is still valid, so the
+    # node can shut down cleanly instead of racing rclpy's own signal handler
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = CubeDetectorNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

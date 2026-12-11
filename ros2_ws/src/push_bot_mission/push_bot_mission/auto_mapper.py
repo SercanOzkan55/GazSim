@@ -7,10 +7,13 @@ Drives push_bot slowly through all three arena zones and both inner-wall gates
 the three colored cubes at (-1.6, +/-1.2 / 0.0). The whole loop is driven
 `laps` times (default 2) so every wall is re-observed after loop closure.
 
-Heading drift during fast in-place spins produced a rotated "ghost" east wall in
-the first saved map, so turns are capped at a slow rate, the robot pauses briefly
-at every waypoint to let scan matching settle, and the open right zone is covered
-with a 90-degree-corner loop instead of 180-degree spins.
+The route is tracked with the SLAM-corrected pose (TF map -> base_footprint), not
+raw wheel odometry: in Gazebo the wheel odometry drifted 1-2 m over one loop, the
+robot left the planned route and ended up pushing against an inner wall, and the
+contradicting odometry/scans tore the map apart (rotated "ghost" walls). Raw /odom
+is only used until SLAM publishes the map frame. Turns are also capped at a slow
+rate, the robot pauses briefly at every waypoint, and the open right zone is
+covered with a 90-degree-corner loop instead of 180-degree spins.
 
 Usage (while Gazebo + slam.launch.py are running):
   ros2 run push_bot_mission auto_mapper
@@ -25,13 +28,17 @@ from typing import Optional
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+import tf2_ros
 
 from push_bot_mission.pid_controller import DiscretePID, scale_diff_drive_cmd, wrap_angle
 
 
-# Official spawn pose in Gazebo: (-2.4, -1.4, yaw=0), where /odom starts at (0, 0, 0).
+# Official spawn pose in Gazebo: (-2.4, -1.4, yaw=0), where /odom and the SLAM map frame start at (0, 0, 0).
 SPAWN_X = -2.4
 SPAWN_Y = -1.4
 
@@ -72,6 +79,9 @@ class AutoMapperNode(Node):
         self.declare_parameter('laps', 2)
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
         self.odom_sub = self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.using_slam_pose = False
 
         laps = max(1, int(self.get_parameter('laps').value))
         self.route = MAPPING_LOOP_ARENA * laps
@@ -109,9 +119,24 @@ class AutoMapperNode(Node):
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
+    def _slam_pose(self) -> Optional[tuple[float, float, float]]:
+        """SLAM-corrected pose in arena coordinates, or None before SLAM publishes `map`."""
+        try:
+            tf = self.tf_buffer.lookup_transform('map', 'base_footprint', Time())
+        except Exception:
+            return None
+        q = tf.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        return (SPAWN_X + tf.transform.translation.x, SPAWN_Y + tf.transform.translation.y, yaw)
+
     def _step(self):
         if self.done or self.pose is None:
             return
+
+        slam_pose = self._slam_pose()
+        if slam_pose is not None and not self.using_slam_pose:
+            self.using_slam_pose = True
+            self.get_logger().info('Tracking the route with the SLAM pose (map -> base_footprint).')
 
         if self._now() < self.settle_until:
             self._publish(0.0, 0.0)
@@ -125,7 +150,7 @@ class AutoMapperNode(Node):
             )
             return
 
-        x, y, yaw = self.pose
+        x, y, yaw = slam_pose if slam_pose is not None else self.pose
         tx, ty = self.route[self.wp_idx]
         dist = math.hypot(tx - x, ty - y)
 
@@ -156,16 +181,19 @@ class AutoMapperNode(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Let Ctrl-C arrive as KeyboardInterrupt while the context is still valid, so the
+    # node can shut down cleanly instead of racing rclpy's own signal handler
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     node = AutoMapperNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node._publish(0.0, 0.0)
+        if rclpy.ok():
+            node._publish(0.0, 0.0)
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -11,6 +11,32 @@ which the camera sees from above and which inflates the box height at close rang
 import math
 from typing import Optional
 
+import numpy as np
+
+
+def cube_silhouette_bottom(mask, top_band: float = 0.25) -> Optional[tuple[float, int]]:
+    """Center column and bottom row of the cube itself inside a blob's bounding-box mask.
+
+    Target-zone border lines share the cube color and can touch its blob (near the zone they
+    are thick enough to survive filtering), dragging the box bottom toward the camera. Only
+    the standing cube reaches up to the box top, so keep the columns whose first set pixel lies
+    in the top band and follow each down while it stays set; the floor between the cube and a
+    border line is unset, so the run ends at the cube's own bottom edge.
+    """
+    m = np.asarray(mask) > 0
+    h = m.shape[0]
+    if h == 0 or not m.any():
+        return None
+    has = m.any(axis=0)
+    first = np.where(has, m.argmax(axis=0), h)
+    cols = np.nonzero(first <= first.min() + max(2, int(round(top_band * h))))[0]
+    bottom = 0
+    for c in cols:
+        run = m[first[c]:, c]
+        length = int(run.argmin()) if not run.all() else run.size
+        bottom = max(bottom, int(first[c]) + length - 1)
+    return float(cols.mean()) + 0.5, bottom
+
 
 def quat_to_matrix(x: float, y: float, z: float, w: float) -> list[list[float]]:
     return [

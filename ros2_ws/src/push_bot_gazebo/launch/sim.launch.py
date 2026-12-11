@@ -5,7 +5,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import Command, LaunchConfiguration
+from launch.substitutions import Command, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
@@ -25,6 +25,11 @@ def generate_launch_description():
         default_value='true',
         description='Launch RViz2 alongside Gazebo Harmonic',
     )
+    gz_gui_arg = DeclareLaunchArgument(
+        'gz_gui',
+        default_value='true',
+        description='Open the Gazebo GUI; false runs the server only (headless test runs)',
+    )
     # Official starting pose from Project Brief Page 3: (-2.4, -1.4), yaw = 0 (+X)
     spawn_x_arg = DeclareLaunchArgument('x', default_value='-2.4')
     spawn_y_arg = DeclareLaunchArgument('y', default_value='-1.4')
@@ -41,7 +46,10 @@ def generate_launch_description():
             os.path.join(ros_gz_sim_share, 'launch', 'gz_sim.launch.py')
         ),
         launch_arguments={
-            'gz_args': f'-r {world_file}',
+            'gz_args': PythonExpression([
+                "'-r ' + ('' if '", LaunchConfiguration('gz_gui'), "' == 'true' else '-s ') + '",
+                world_file, "'",
+            ]),
             'on_exit_shutdown': 'true',
         }.items(),
     )
@@ -91,6 +99,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         use_rviz_arg,
+        gz_gui_arg,
         spawn_x_arg,
         spawn_y_arg,
         spawn_z_arg,

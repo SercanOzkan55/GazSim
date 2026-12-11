@@ -16,6 +16,8 @@ mission_node:
     engage_speed: 0.16
     # ENGAGE stops this far before the cube touches the pusher; contact happens at push speed
     engage_standoff_m: 0.14
+    # Push straight this far before following the path so the cube seats against the back plate
+    seat_distance_m: 0.22
 
     push_speed_straight: 0.22
     push_speed_turn: 0.11
@@ -23,10 +25,12 @@ mission_node:
     push_heading_ki: 0.04
     push_heading_kd: 0.15
     push_max_w: 0.45
+    # Minimum turning radius while carrying a cube (tighter pivots let it slide out of the pocket)
+    push_min_turn_radius_m: 0.35
     waypoint_tolerance_m: 0.12
     final_target_tolerance_m: 0.07
     # Every push path ends with a straight +X run-in, tracked along the y = target line
-    final_run_in_m: 0.45
+    final_run_in_m: 0.80
     final_lookahead_m: 0.30
 
     backout_speed: -0.20

@@ -20,7 +20,35 @@ This project strictly uses **one** course-supported software stack (no mixed com
 | Vision | **OpenCV** (`python3-opencv`, `ros-jazzy-cv-bridge`) |
 | Containerization (Optional / Reproducible) | **Docker** + **Docker Compose** |
 
-Exact installed package versions are printed by `scripts/print_versions.sh` (run it inside the container; it outputs a ready-to-paste Markdown table).
+Exact versions installed in the `gazsim-jazzy-harmonic` container used for all tests (from `scripts/print_versions.sh`, which regenerates this table):
+
+| Component | Exact version |
+|---|---|
+| Operating System | `Ubuntu 24.04.4 LTS` |
+| ROS 2 (ros-jazzy-ros-base) | `0.11.0-1noble.20260616.084325` |
+| Gazebo Sim (gz sim --versions) | `8.15.0` |
+| ros-jazzy-gz-sim-vendor | `0.0.13-1noble.20261031.125555` |
+| ros-jazzy-ros-gz | `1.0.25-1noble.20261105.155008` |
+| ros-jazzy-slam-toolbox | `2.8.5-1noble.20261105.115130` |
+| ros-jazzy-navigation2 | `1.3.14-1noble.20261109.092756` |
+| ros-jazzy-nav2-bringup | `1.3.14-1noble.20261109.092855` |
+| ros-jazzy-xacro | `2.1.1-1noble.20261025.230251` |
+| ros-jazzy-cv-bridge | `4.1.0-1noble.20261105.092050` |
+| python3-opencv | `4.6.0+dfsg-13.1ubuntu1` |
+| Python | `3.12.3` |
+| Docker Engine / Docker Compose (host) | `29.1.3` / `2.40.3` |
+
+---
+
+## Team & Roles
+
+| Member | Role | Packages |
+|---|---|---|
+| _Name Surname_ | Robot and Gazebo: URDF/Xacro, robot physics model, sensor placement and world model | `push_bot_description`, `push_bot_gazebo` |
+| _Name Surname_ | SLAM and Nav2: mapping, localization, Nav2 parameters and goal navigation | `push_bot_navigation`, `auto_mapper` |
+| _Name Surname_ | Vision and mission: camera-based color/position detection, mission state machine and cube-pushing behavior | `push_bot_perception`, `push_bot_mission` |
+
+Roles follow the project brief's suggested distribution for a team of exactly 3; every member understands the whole system and presents their own contribution.
 
 ---
 
@@ -111,7 +139,8 @@ ros2 run push_bot_mission wasd_teleop
 3. In a third container terminal, run the hands-free automatic mapping loop (or use `wasd_teleop`):
    ```bash
    # Recommended: hands-free cube-safe mapping loop with loop closure
-   # (2 laps by default, slow 0.35 rad/s turns, short pauses at every waypoint)
+   # (2 laps by default, route tracked with the SLAM pose instead of drifting wheel odometry,
+   #  slow 0.35 rad/s turns, short pauses at every waypoint)
    ros2 run push_bot_mission auto_mapper
    # Alternative: manual WASD teleop
    # ros2 run push_bot_mission wasd_teleop
@@ -159,11 +188,23 @@ With **Gazebo** (`sim.launch.py use_rviz:=false`) and **Nav2 + AMCL** (`navigati
 3. RViz2 displays the static map, global/local costmaps, Nav2 global path, robot footprint, LiDAR scan, and live annotated OpenCV detection feed (`/perception/debug_image`).
 
 Mission behavior (see `push_bot_mission/mission_node.py`):
-- **Straight final push:** every push path (Nav2 A* or fallback) ends with a straight 0.45 m +X run-in along the target's y line, so the cube enters the zone square-on.
+- **Square approach and seating:** each cube is approached square to its face, and the first 0.22 m of every push is straight so the cube seats against the pusher's back plate before any turn.
+- **Minimum turning radius:** while carrying a cube the robot never turns tighter than 0.35 m; near-pivots let the cube slide out along a wing (in Gazebo this left cubes ~0.13 m off-center).
+- **Straight final push:** every push path (Nav2 A* or fallback) ends with a straight 0.80 m +X run-in along the target's y line, so the cube enters the zone square-on.
 - **Camera-verified delivery:** after backing out, `VERIFY_DELIVERY` counts the cube only if the camera sees it fully inside the matching 0.60 m zone (`|dx|, |dy| <= 0.21 m`). A cube seen outside the zone is re-pushed; a cube not seen is not counted.
 - **LiDAR corridor guard:** pushing stops when a wall is within the cube front (0.34 m ahead of the LiDAR) + 0.08 m, counting only hits inside the robot-width corridor.
 - **Recovery:** the cube is re-located with the camera and approached where it is now, with a side via-point when Nav2 (which cannot see cubes) would otherwise drive through it. Cubes pinned against a wall are skipped.
-- Cube distance comes from `camera_info` + TF: the bottom of the cube's box is back-projected onto the floor.
+- Cube distance comes from `camera_info` + TF: the bottom edge of the cube's own silhouette is back-projected onto the floor (same-color target-zone lines touching the blob are ignored).
+
+### Headless verification runs (no GUI)
+Inside the container, these run the full pipeline and write logs to `ros2_ws/log/headless/`:
+```bash
+# SLAM Toolbox + auto_mapper (route tracked with the SLAM pose), then save_map.sh
+/workspace/scripts/headless_run.sh map
+# Nav2 + AMCL + perception + mission, then the ground-truth cube report from Gazebo
+/workspace/scripts/headless_run.sh mission
+```
+`scripts/cube_report.py` reads the true cube poses from Gazebo and checks the "fully inside" rule (`|dx|, |dy| <= 0.21 m` from the zone center). Both scripts stop every ROS 2 / Gazebo process in the container before and after the run.
 
 ---
 
